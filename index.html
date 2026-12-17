@@ -67,7 +67,7 @@
 
 <!-- Login / สมัครใช้งาน -->
 <div id="authOverlay" class="fixed inset-0 z-[60] bg-slate-900 flex items-center justify-center p-4 overflow-y-auto">
-  <div id="authBoot" class="text-slate-300 text-sm">กำลังตรวจสอบสิทธิ์…</div>
+  <div id="authBoot" class="text-slate-300 text-sm">กำลังโหลดข้อมูล…</div>
   <div id="authBox" class="hidden w-full max-w-sm bg-white rounded-2xl shadow-2xl p-6">
     <div class="flex items-center gap-3 mb-5">
       <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center font-bold text-white shadow-md shadow-orange-500/20">S7</div>
@@ -248,7 +248,10 @@
   <select id="f_rm" aria-label="RM" onchange="applyFilters()" class="border border-slate-300 rounded-lg px-2 py-1.5"><option value="">RM ทั้งหมด</option></select>
   <select id="f_am" aria-label="AM" onchange="applyFilters()" class="border border-slate-300 rounded-lg px-2 py-1.5"><option value="">AM ทั้งหมด</option></select>
   <select id="f_type" aria-label="ประเภทร้าน" onchange="applyFilters()" class="border border-slate-300 rounded-lg px-2 py-1.5"><option value="">ประเภทร้านทั้งหมด</option></select>
-  <button onclick="loadCloud()" class="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50">รีเฟรชข้อมูล</button>
+  <button onclick="loadCloud(true)" class="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50">รีเฟรชข้อมูล</button>
+  <button id="btnExportXlsx" onclick="exportExcel()" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50">Export Excel (.xlsx)</button>
+  <button id="btnExportPptx" onclick="exportPptx()" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50">Export Keynote / Slides (.pptx)</button>
+  <span id="exportStatus" class="text-xs text-slate-500"></span>
  </div>
  <p id="srcStatus" role="status" class="mt-2 text-slate-600">กำลังโหลดข้อมูล…</p>
 </section>
@@ -2714,7 +2717,11 @@ function applyData(tables, source, prism) {
   }
   if (prism) {
     RAW.branches = prism.branches;
-    RAW.traffic = prism.daily;
+    RAW.traffic = {};
+    for (const id in prism.daily) {
+      const o = RAW.traffic[id] = {};
+      prism.daily[id].forEach((v, i) => { if (v !== null) o[prism.dates[i]] = v; });
+    }
     RAW.monthlyTraffic2025 = prism.monthly[2025];
     RAW.monthlyTraffic2026 = prism.monthly[2026];
     found.push(`Prism ${prism.branches.length} สาขา`);
@@ -2789,22 +2796,23 @@ async function submitAuth(ev) {
     } else {
       const r = await api('login', { username, password });
       tokenSet(r.token); $('authPass').value = '';
-      await enterApp(r.user);
+      setAuthMsg('กำลังโหลดข้อมูล…');
+      await enterApp(r.user, await api('data'));
     }
   } catch (e) { setAuthMsg(e.message, e.code === 'pending' ? 'warn' : 'err'); }
   finally { $('authBtn').disabled = false; }
 }
 
-async function enterApp(user) {
+async function enterApp(user, data) {
   ME = user;
-  $('authOverlay').classList.add('hidden');
   $('userName').textContent = user.name;
   $('userChip').classList.remove('hidden');
   document.querySelectorAll('[data-admin]').forEach(el => el.classList.toggle('hidden', user.role !== 'admin'));
   // นับเวลาใช้งาน: ส่งสัญญาณทุก 1 นาทีขณะเปิดหน้าเว็บอยู่
   pingTimer = setInterval(() => { if (document.visibilityState === 'visible') api('ping').catch(() => {}); }, 60000);
   if (user.role === 'admin') { refreshPending(); adminTimer = setInterval(refreshPending, 120000); }
-  await loadCloud();
+  if (data) applyCloud(data); else await loadCloud();
+  $('authOverlay').classList.add('hidden');
 }
 
 // ===== หน้า Admin =====
@@ -2864,14 +2872,20 @@ async function userAction(btn) {
 document.addEventListener('click', e => { const b = e.target.closest('#adminRows button[data-act]'); if (b) userAction(b); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAdmin(); });
 
-async function loadCloud() {
-  say('กำลังดึงข้อมูล…');
+// ตารางจากเซิร์ฟเวอร์มาแบบกระชับ {cols, rows} -> แปลงเป็นรายการวัตถุ
+const expandTable = t => t ? t.rows.map(r => Object.fromEntries(t.cols.map((c, i) => [c, r[i]]))) : null;
+function applyCloud(data) {
   try {
-    const data = await api('data');
-    const tables = Object.fromEntries(Object.keys(SCHEMA).map(n => [n, data[n]?.length ? data[n] : null]));
+    const tables = Object.fromEntries(Object.keys(SCHEMA).map(n => [n, expandTable(data.tables?.[n])]));
     applyData(tables, 'Google Sheet', data.prism);
     if (data.warning) say(data.warning);
   } catch (e) { say('ดึงข้อมูลไม่สำเร็จ: ' + e.message); }
+}
+// fresh: เฉพาะ Admin ใช้บังคับให้อ่านชีตใหม่ ข้ามแคช
+async function loadCloud(fresh) {
+  say('กำลังดึงข้อมูล…');
+  try { applyCloud(await api('data', { fresh: fresh === true })); }
+  catch (e) { say('ดึงข้อมูลไม่สำเร็จ: ' + e.message); }
 }
 function fillFilters() {
   ['rm','am','type'].forEach(k => {
@@ -2995,9 +3009,312 @@ function downloadTemplate() {
   let msg = '';
   try { msg = sessionStorage.getItem('s7_msg') || ''; sessionStorage.removeItem('s7_msg'); } catch {}
   if (!tokenGet()) return showAuth(msg);
-  try { const r = await api('me'); await enterApp(r.user); }
+  try { const d = await api('data'); await enterApp(d.user, d); }
   catch (e) { showAuth(e.code === 'auth' ? msg : 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้: ' + e.message); }
 })();
+</script>
+<script>
+/* ===================== EXPORT (Excel / Slides) ===================== */
+const EXPORT_LIBS = {
+  exceljs: 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js',
+  pptx: 'https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js'
+};
+const _libP = {};
+function loadLib(key, test) {
+  if (test()) return Promise.resolve();
+  if (!_libP[key]) _libP[key] = new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = EXPORT_LIBS[key]; s.onload = ok;
+    s.onerror = () => { delete _libP[key]; no(new Error('โหลดไลบรารีไม่สำเร็จ (ตรวจอินเทอร์เน็ต)')); };
+    document.head.appendChild(s);
+  });
+  return _libP[key];
+}
+function exportBusy(on, label) {
+  ['btnExportXlsx', 'btnExportPptx'].forEach(id => { const b = document.getElementById(id); if (b) b.disabled = on; });
+  const st = document.getElementById('exportStatus'); if (st) st.textContent = label || '';
+}
+function exportStamp() { return new Date().toISOString().slice(0, 10); }
+
+function buildExportModel() {
+  const branchIds = getActiveBranchIds();
+  if (!branchIds.length) throw new Error('ยังไม่ได้เลือกสาขา');
+  const days = getDaysForPeriod(state.period);
+  const sel = new Set(Array.from(state.selectedGroups).map(g => RAW.groups.indexOf(g)));
+  const total = aggregateData(branchIds, days, state.dayType, sel);
+  const branches = branchIds.map(id => {
+    const b = RAW.branches.find(x => x.id === id) || { id, name: String(id) };
+    const a = aggregateData([id], days, state.dayType, sel);
+    return { id, name: b.name, rm: b.rm || '', am: b.am || '', type: b.type || '',
+      traffic: a.totalTraffic, bills: a.totalBills, allSales: a.totalAllSales, sales: a.selSales, qty: a.selQty };
+  }).sort((x, y) => y.sales - x.sales);
+  const dayRows = total.activeDays.map(d => {
+    const o = total.byDay[d];
+    return { d, dow: THAI_DAYS[getDow(d)], traffic: o.traffic, bills: o.bills, allSales: o.allSales, sales: o.selSales, qty: o.selQty };
+  });
+  const hourRows = [];
+  for (let h = 9; h <= 22; h++) { const o = total.byHour[h]; hourRows.push({ h, traffic: o.traffic, bills: o.bills, allSales: o.allSales, sales: o.selSales, qty: o.selQty }); }
+  const dtLabel = { all: 'ทุกวัน', weekday: 'วันธรรมดา (จ.–ศ.)', weekend: 'เสาร์–อาทิตย์' }[state.dayType] || state.dayType;
+  const ps = document.getElementById('periodSelect');
+  const periodLabel = ps && ps.selectedOptions[0] ? ps.selectedOptions[0].textContent.trim() : state.period;
+  return {
+    branches, dayRows, hourRows, total,
+    info: {
+      period: periodLabel, dayType: dtLabel, scope: getBranchSelectionLabel(),
+      groups: Array.from(state.selectedGroups).join(', '),
+      days: total.activeDays.length, created: new Date().toLocaleString('th-TH')
+    }
+  };
+}
+
+/* ---------- Excel ---------- */
+async function exportExcel() {
+  try {
+    exportBusy(true, 'กำลังสร้างไฟล์ Excel…');
+    await loadLib('exceljs', () => window.ExcelJS);
+    const m = buildExportModel();
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'Studio 7 Dashboard'; wb.created = new Date();
+    const wsS = wb.addWorksheet('สรุป'); // สร้างก่อนเพื่อให้เป็นแผ่นแรก
+    const thin = { style: 'thin', color: { argb: 'FFBFC5CE' } };
+    const border = { top: thin, left: thin, bottom: thin, right: thin };
+    const HEAD_FILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
+    const TOT_FILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8EEF6' } };
+    const NUM = '#,##0', DEC = '#,##0.00', PCT = '0.00%';
+
+    // sheet builder: cols=[{h,w?,fmt}], rows=[[cell,...]] where cell = value | {formula,result}
+    function sheet(name, cols, rows, opt = {}) {
+      const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] });
+      const hr = ws.addRow(cols.map(c => c.h));
+      hr.font = { bold: true, color: { argb: 'FFFFFFFF' } }; hr.fill = HEAD_FILL;
+      hr.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; hr.height = 30;
+      hr.eachCell(c => c.border = border);
+      rows.forEach(r => {
+        const row = ws.addRow(r.cells);
+        row.eachCell({ includeEmpty: true }, (c, i) => {
+          if (i > cols.length) return;
+          c.border = border;
+          if (cols[i - 1].fmt) c.numFmt = cols[i - 1].fmt;
+          if (r.kind) { c.font = { bold: true }; c.fill = TOT_FILL; }
+        });
+      });
+      cols.forEach((c, i) => {
+        let w = String(c.h).length * 1.3 + 2;
+        ws.getColumn(i + 1).eachCell({ includeEmpty: false }, cell => {
+          const v = cell.value; let s;
+          if (v && typeof v === 'object' && 'result' in v) s = (typeof v.result === 'number') ? v.result.toLocaleString('en-US', { maximumFractionDigits: 2 }) + '  ' : String(v.result);
+          else if (v instanceof Date) s = '00/00/0000  ';
+          else if (typeof v === 'number') s = v.toLocaleString('en-US', { maximumFractionDigits: 2 }) + '  ';
+          else s = String(v == null ? '' : v);
+          w = Math.max(w, s.length * (/[ก-๙]/.test(s) ? 1.0 : 1.1) + 2);
+        });
+        ws.getColumn(i + 1).width = Math.min(Math.max(w, 9), 60);
+      });
+      return ws;
+    }
+    const div = (a, b) => b ? a / b : 0;
+
+    // ---- รายสาขา ----
+    const B = m.branches, nb = B.length, r1 = 2, rN = nb + 1, rT = nb + 2, rA = nb + 3;
+    const bCols = [
+      { h: 'รหัสสาขา' }, { h: 'สาขา' }, { h: 'RM' }, { h: 'AM' }, { h: 'ประเภทร้าน' },
+      { h: 'คนเข้าร้าน (Prism)', fmt: NUM }, { h: 'จำนวนบิล', fmt: NUM }, { h: 'ยอดขายรวมทั้งหมด (บาท)', fmt: DEC },
+      { h: 'ยอดขายกลุ่มที่เลือก (บาท)', fmt: DEC }, { h: 'จำนวน Unit (กลุ่มที่เลือก)', fmt: NUM },
+      { h: 'Conversion (บิล/คนเข้า)', fmt: PCT }, { h: 'บาท / บิล', fmt: DEC }, { h: 'Unit / บิล', fmt: DEC },
+      { h: 'ยอดขาย / คนเข้า (บาท)', fmt: DEC }, { h: 'สัดส่วนยอดขาย', fmt: PCT }
+    ];
+    const tot = { t: 0, b: 0, a: 0, s: 0, q: 0 };
+    B.forEach(x => { tot.t += x.traffic; tot.b += x.bills; tot.a += x.allSales; tot.s += x.sales; tot.q += x.qty; });
+    const ratioCells = (r, t, b, s, q, shareCell) => [
+      { formula: `IFERROR(G${r}/F${r},0)`, result: div(b, t) },
+      { formula: `IFERROR(I${r}/G${r},0)`, result: div(s, b) },
+      { formula: `IFERROR(J${r}/G${r},0)`, result: div(q, b) },
+      { formula: `IFERROR(I${r}/F${r},0)`, result: div(s, t) },
+      shareCell
+    ];
+    const bRows = B.map((x, i) => {
+      const r = i + 2;
+      return { cells: [x.id, x.name, x.rm, x.am, x.type, x.traffic, x.bills, x.allSales, x.sales, x.qty,
+        ...ratioCells(r, x.traffic, x.bills, x.sales, x.qty, { formula: `IFERROR(I${r}/I$${rT},0)`, result: div(x.sales, tot.s) })] };
+    });
+    const sumF = (col, v) => ({ formula: `SUM(${col}${r1}:${col}${rN})`, result: v });
+    bRows.push({ kind: 'total', cells: ['', 'รวมทั้งหมด', '', '', '', sumF('F', tot.t), sumF('G', tot.b), sumF('H', tot.a), sumF('I', tot.s), sumF('J', tot.q),
+      ...ratioCells(rT, tot.t, tot.b, tot.s, tot.q, { formula: `SUM(O${r1}:O${rN})`, result: tot.s ? 1 : 0 })] });
+    bRows.push({ kind: 'avg', cells: ['', 'เฉลี่ยต่อสาขา', '', '', '',
+      ...['F', 'G', 'H', 'I', 'J'].map((c, i) => ({ formula: `AVERAGE(${c}${r1}:${c}${rN})`, result: div([tot.t, tot.b, tot.a, tot.s, tot.q][i], nb) })),
+      '', '', '', '', ''] });
+    const wsB = sheet('รายสาขา', bCols, bRows);
+    wsB.autoFilter = { from: { row: 1, column: 1 }, to: { row: nb + 1, column: bCols.length } };
+
+    // ---- รายวัน ----
+    const D = m.dayRows, nd = D.length, dT = nd + 2, dA = nd + 3;
+    const dCols = [
+      { h: 'วันที่', fmt: 'dd/mm/yyyy' }, { h: 'วัน' }, { h: 'คนเข้าร้าน (Prism)', fmt: NUM }, { h: 'จำนวนบิล', fmt: NUM },
+      { h: 'ยอดขายรวมทั้งหมด (บาท)', fmt: DEC }, { h: 'ยอดขายกลุ่มที่เลือก (บาท)', fmt: DEC }, { h: 'จำนวน Unit', fmt: NUM },
+      { h: 'Conversion', fmt: PCT }, { h: 'บาท / บิล', fmt: DEC }, { h: 'Unit / บิล', fmt: DEC }
+    ];
+    const dRatio = (r, t, b, s, q) => [
+      { formula: `IFERROR(D${r}/C${r},0)`, result: div(b, t) },
+      { formula: `IFERROR(F${r}/D${r},0)`, result: div(s, b) },
+      { formula: `IFERROR(G${r}/D${r},0)`, result: div(q, b) }];
+    const dRows = D.map((x, i) => ({ cells: [new Date(Date.UTC(2026, 11, x.d)), x.dow, x.traffic, x.bills, x.allSales, x.sales, x.qty, ...dRatio(i + 2, x.traffic, x.bills, x.sales, x.qty)] }));
+    const dt = { t: 0, b: 0, a: 0, s: 0, q: 0 };
+    D.forEach(x => { dt.t += x.traffic; dt.b += x.bills; dt.a += x.allSales; dt.s += x.sales; dt.q += x.qty; });
+    const dSum = (c, v) => ({ formula: `SUM(${c}2:${c}${nd + 1})`, result: v });
+    dRows.push({ kind: 'total', cells: ['รวม', '', dSum('C', dt.t), dSum('D', dt.b), dSum('E', dt.a), dSum('F', dt.s), dSum('G', dt.q), ...dRatio(dT, dt.t, dt.b, dt.s, dt.q)] });
+    dRows.push({ kind: 'avg', cells: ['เฉลี่ยต่อวัน', '', ...['C', 'D', 'E', 'F', 'G'].map((c, i) => ({ formula: `AVERAGE(${c}2:${c}${nd + 1})`, result: div([dt.t, dt.b, dt.a, dt.s, dt.q][i], nd) })), '', '', ''] });
+    sheet('รายวัน', dCols, dRows);
+
+    // ---- รายชั่วโมง ----
+    const H = m.hourRows, hT = H.length + 2;
+    const hCols = [
+      { h: 'ช่วงเวลา' }, { h: 'คนเข้า (ประมาณการ)', fmt: NUM }, { h: 'จำนวนบิล', fmt: NUM }, { h: 'ยอดขายกลุ่มที่เลือก (บาท)', fmt: DEC },
+      { h: 'สัดส่วนบิล', fmt: PCT }, { h: 'บาท / บิล', fmt: DEC }
+    ];
+    const ht = { t: 0, b: 0, s: 0 }; H.forEach(x => { ht.t += x.traffic; ht.b += x.bills; ht.s += x.sales; });
+    const hRows = H.map((x, i) => {
+      const r = i + 2;
+      return { cells: [`${String(x.h).padStart(2, '0')}:00–${String(x.h + 1).padStart(2, '0')}:00`, x.traffic, x.bills, x.sales,
+        { formula: `IFERROR(C${r}/C$${hT},0)`, result: div(x.bills, ht.b) }, { formula: `IFERROR(D${r}/C${r},0)`, result: div(x.sales, x.bills) }] };
+    });
+    const hs = (c, v) => ({ formula: `SUM(${c}2:${c}${H.length + 1})`, result: v });
+    hRows.push({ kind: 'total', cells: ['รวม', hs('B', ht.t), hs('C', ht.b), hs('D', ht.s), { formula: `SUM(E2:E${H.length + 1})`, result: ht.b ? 1 : 0 }, { formula: `IFERROR(D${hT}/C${hT},0)`, result: div(ht.s, ht.b) }] });
+    sheet('รายชั่วโมง', hCols, hRows);
+
+    // ---- สรุป (วางเป็นแผ่นแรก) ----
+    wsS.columns = [{ width: 38 }, { width: 24 }];
+    const t1 = wsS.addRow(['Studio 7 – Traffic & Sales Summary']); t1.font = { bold: true, size: 14 };
+    wsS.addRow([]);
+    [['ช่วงเวลา', m.info.period], ['ประเภทวัน', m.info.dayType], ['สาขา', m.info.scope], ['กลุ่มสินค้า', m.info.groups],
+     ['จำนวนวันที่นับ', m.info.days], ['สร้างไฟล์เมื่อ', m.info.created]].forEach(r => {
+      const row = wsS.addRow(r); row.getCell(1).font = { bold: true }; row.getCell(2).alignment = { horizontal: 'left', wrapText: true };
+    });
+    wsS.addRow([]);
+    const kh = wsS.addRow(['ตัวชี้วัด', 'ค่า']); kh.font = { bold: true, color: { argb: 'FFFFFFFF' } }; kh.fill = HEAD_FILL;
+    const q = n => `'${n}'!`;
+    const kpis = [
+      ['คนเข้าร้าน (Prism)', { formula: `${q('รายสาขา')}F${rT}`, result: tot.t }, NUM],
+      ['จำนวนบิล', { formula: `${q('รายสาขา')}G${rT}`, result: tot.b }, NUM],
+      ['ยอดขายรวมทั้งหมด (บาท)', { formula: `${q('รายสาขา')}H${rT}`, result: tot.a }, DEC],
+      ['ยอดขายกลุ่มที่เลือก (บาท)', { formula: `${q('รายสาขา')}I${rT}`, result: tot.s }, DEC],
+      ['จำนวน Unit (กลุ่มที่เลือก)', { formula: `${q('รายสาขา')}J${rT}`, result: tot.q }, NUM]
+    ];
+    const kStart = wsS.rowCount + 1;
+    kpis.forEach(k => { const r = wsS.addRow([k[0], k[1]]); r.getCell(2).numFmt = k[2]; });
+    const rr = kStart; // traffic row; bills rr+1; allSales rr+2; sales rr+3; qty rr+4
+    [['Conversion (บิล/คนเข้า)', `IFERROR(B${rr + 1}/B${rr},0)`, div(tot.b, tot.t), PCT],
+     ['บาท / บิล', `IFERROR(B${rr + 3}/B${rr + 1},0)`, div(tot.s, tot.b), DEC],
+     ['Unit / บิล', `IFERROR(B${rr + 4}/B${rr + 1},0)`, div(tot.q, tot.b), DEC],
+     ['ยอดขาย / คนเข้า (บาท)', `IFERROR(B${rr + 3}/B${rr},0)`, div(tot.s, tot.t), DEC],
+     ['จำนวนสาขา', `COUNTA(${q('รายสาขา')}B${r1}:B${rN})`, nb, NUM]
+    ].forEach(k => { const r = wsS.addRow([k[0], { formula: k[1], result: k[2] }]); r.getCell(2).numFmt = k[3]; });
+    wsS.eachRow((row, n) => { if (n >= kStart - 1) row.eachCell(c => c.border = border); });
+    wsS.addRow([]);
+    wsS.addRow(['หมายเหตุ: คนเข้ารายชั่วโมงเป็นค่าประมาณจากสัดส่วนมาตรฐาน; Ufund นับเฉพาะ Inventory Item']).font = { italic: true, color: { argb: 'FF666666' } };
+    wb.views = [{ activeTab: 0 }];
+
+    const buf = await wb.xlsx.writeBuffer();
+    saveBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Studio7 Report ${exportStamp()}.xlsx`);
+    exportBusy(false, 'ส่งออก Excel แล้ว');
+  } catch (e) { console.error(e); exportBusy(false, ''); alert('ส่งออก Excel ไม่สำเร็จ: ' + (e.message || e)); }
+}
+function saveBlob(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+/* ---------- Slides (.pptx) : native charts + tables, no images ---------- */
+async function exportPptx() {
+  try {
+    exportBusy(true, 'กำลังสร้างไฟล์สไลด์…');
+    await loadLib('pptx', () => window.PptxGenJS);
+    const m = buildExportModel();
+    const P = new PptxGenJS(); P.layout = 'LAYOUT_WIDE'; P.title = 'Studio 7 Report';
+    const F = 'Arial', NAVY = '1E3A5F', BLUE = '2F6DB5', GREY = '5B6573';
+    const fmt = n => Math.round(n).toLocaleString('en-US');
+    const fmt2 = n => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const pct = n => (n * 100).toFixed(2) + '%';
+    const div = (a, b) => b ? a / b : 0;
+    const T = m.branches.reduce((s, x) => ({ t: s.t + x.traffic, b: s.b + x.bills, a: s.a + x.allSales, s: s.s + x.sales, q: s.q + x.qty }), { t: 0, b: 0, a: 0, s: 0, q: 0 });
+    const sub = `${m.info.scope} | ${m.info.period} | ${m.info.dayType}`;
+
+    function slide(title) {
+      const s = P.addSlide();
+      s.addText(title, { x: 0.5, y: 0.25, w: 12.3, h: 0.6, fontFace: F, fontSize: 24, bold: true, color: NAVY });
+      s.addText(sub, { x: 0.5, y: 0.85, w: 12.3, h: 0.35, fontFace: F, fontSize: 11, color: GREY });
+      return s;
+    }
+    const hdr = arr => arr.map(t => ({ text: t, options: { bold: true, color: 'FFFFFF', fill: { color: NAVY }, align: 'center', fontFace: F, fontSize: 11 } }));
+    const cell = (t, o = {}) => ({ text: String(t), options: Object.assign({ fontFace: F, fontSize: 10 }, o) });
+    const totOpt = { bold: true, fill: { color: 'E8EEF6' } };
+    const tblOpt = (colW) => ({ x: 0.5, y: 1.4, w: colW.reduce((a, b) => a + b, 0), colW, border: { type: 'solid', color: 'BFC5CE', pt: 0.5 }, rowH: 0.3 });
+    const chartBase = { x: 0.5, y: 1.4, w: 12.3, h: 5.6, catAxisLabelFontFace: F, valAxisLabelFontFace: F, catAxisLabelFontSize: 10, valAxisLabelFontSize: 10,
+      showLegend: false, showValue: false, valGridLine: { color: 'E2E8F0', size: 0.5 }, chartColors: [BLUE] };
+
+    // 1 title
+    const s0 = P.addSlide();
+    s0.background = { color: NAVY };
+    s0.addText('Studio 7 – Traffic & Sales Report', { x: 0.7, y: 2.3, w: 12, h: 1, fontFace: F, fontSize: 36, bold: true, color: 'FFFFFF' });
+    s0.addText(sub, { x: 0.7, y: 3.4, w: 12, h: 0.5, fontFace: F, fontSize: 16, color: 'DCE6F2' });
+    s0.addText(`กลุ่มสินค้า: ${m.info.groups}`, { x: 0.7, y: 3.9, w: 12, h: 0.8, fontFace: F, fontSize: 12, color: 'DCE6F2' });
+    s0.addText(`สร้างเมื่อ ${m.info.created}`, { x: 0.7, y: 6.6, w: 12, h: 0.4, fontFace: F, fontSize: 11, color: 'AFC3DA' });
+
+    // 2 KPI table
+    const s1 = slide('สรุปภาพรวม (KPI)');
+    const kp = [['คนเข้าร้าน (Prism)', fmt(T.t)], ['จำนวนบิล', fmt(T.b)], ['ยอดขายรวมทั้งหมด (บาท)', fmt2(T.a)], ['ยอดขายกลุ่มที่เลือก (บาท)', fmt2(T.s)],
+      ['จำนวน Unit (กลุ่มที่เลือก)', fmt(T.q)], ['Conversion (บิล/คนเข้า)', pct(div(T.b, T.t))], ['บาท / บิล', fmt2(div(T.s, T.b))], ['Unit / บิล', fmt2(div(T.q, T.b))],
+      ['ยอดขาย / คนเข้า (บาท)', fmt2(div(T.s, T.t))], ['จำนวนสาขา', fmt(m.branches.length)]];
+    s1.addTable([hdr(['ตัวชี้วัด', 'ค่า']), ...kp.map(r => [cell(r[0], { fontSize: 13 }), cell(r[1], { align: 'right', fontSize: 13, bold: true })])], tblOpt([6.5, 4]));
+
+    // 3 daily traffic + bills (native bar), 4 daily sales (native line)
+    const dl = m.dayRows.map(x => `${x.d}/12 ${x.dow}`);
+    if (m.dayRows.length) {
+      const c1 = slide('คนเข้าร้านรายวัน (Prism)');
+      c1.addChart(P.charts.BAR, [{ name: 'คนเข้าร้าน', labels: dl, values: m.dayRows.map(x => Math.round(x.traffic)) }], Object.assign({}, chartBase, { barDir: 'col', showValue: true, dataLabelFontSize: 9, dataLabelFormatCode: '#,##0' }));
+      const c2 = slide('ยอดขายกลุ่มที่เลือกรายวัน (บาท)');
+      c2.addChart(P.charts.LINE, [{ name: 'ยอดขาย', labels: dl, values: m.dayRows.map(x => Math.round(x.sales * 100) / 100) }], Object.assign({}, chartBase, { lineDataSymbolSize: 7, showValue: true, dataLabelFontSize: 9, dataLabelFormatCode: '#,##0', valAxisLabelFormatCode: '#,##0' }));
+    }
+    // 5 hourly bills
+    const hl = m.hourRows.map(x => String(x.h).padStart(2, '0') + ':00');
+    const c3 = slide('จำนวนบิลรายชั่วโมง');
+    c3.addChart(P.charts.BAR, [{ name: 'บิล', labels: hl, values: m.hourRows.map(x => x.bills) }], Object.assign({}, chartBase, { barDir: 'col', showValue: true, dataLabelFontSize: 9, dataLabelFormatCode: '#,##0' }));
+    // 6 top10 branches (horizontal)
+    const top = m.branches.slice(0, 10).reverse();
+    if (top.length) {
+      const c4 = slide('Top 10 สาขา – ยอดขายกลุ่มที่เลือก (บาท)');
+      c4.addChart(P.charts.BAR, [{ name: 'ยอดขาย', labels: top.map(x => x.name), values: top.map(x => Math.round(x.sales)) }], Object.assign({}, chartBase, { barDir: 'bar', showValue: true, dataLabelFontSize: 9, dataLabelFormatCode: '#,##0', valAxisLabelFormatCode: '#,##0' }));
+    }
+
+    // 7 branch table (top 15 + others + total)
+    const TOPN = 15, tb = m.branches.slice(0, TOPN), rest = m.branches.slice(TOPN);
+    const rowOf = (name, x, o = {}) => [cell(name, o), ...[fmt(x.traffic), fmt(x.bills), fmt2(x.sales), pct(div(x.bills, x.traffic)), fmt2(div(x.sales, x.bills)), fmt2(div(x.qty, x.bills))].map(v => cell(v, Object.assign({ align: 'right' }, o)))];
+    const bRows = tb.map(x => rowOf(x.name, x));
+    if (rest.length) { const o = rest.reduce((s, x) => ({ traffic: s.traffic + x.traffic, bills: s.bills + x.bills, sales: s.sales + x.sales, qty: s.qty + x.qty }), { traffic: 0, bills: 0, sales: 0, qty: 0 }); bRows.push(rowOf(`สาขาอื่น ๆ (${rest.length} สาขา)`, o, { italic: true })); }
+    bRows.push(rowOf('รวมทั้งหมด', { traffic: T.t, bills: T.b, sales: T.s, qty: T.q }, totOpt));
+    const s7 = slide('ตารางสาขา (เรียงตามยอดขาย)');
+    s7.addTable([hdr(['สาขา', 'คนเข้า', 'บิล', 'ยอดขาย (บาท)', 'Conv.', 'บาท/บิล', 'Unit/บิล']), ...bRows],
+      Object.assign(tblOpt([3.6, 1.4, 1.2, 2.2, 1.2, 1.5, 1.2]), { rowH: 0.27, fontSize: 9 }));
+
+    // 8 daily table
+    if (m.dayRows.length) {
+      const dr = m.dayRows.map(x => [cell(`${x.d}/12/2026 ${x.dow}`), ...[fmt(x.traffic), fmt(x.bills), fmt2(x.sales), pct(div(x.bills, x.traffic)), fmt2(div(x.sales, x.bills))].map(v => cell(v, { align: 'right' }))]);
+      const n = m.dayRows.length;
+      dr.push([cell('รวม', totOpt), ...[fmt(T.t), fmt(T.b), fmt2(T.s), pct(div(T.b, T.t)), fmt2(div(T.s, T.b))].map(v => cell(v, Object.assign({ align: 'right' }, totOpt)))]);
+      dr.push([cell('เฉลี่ยต่อวัน', totOpt), ...[fmt(T.t / n), fmt(T.b / n), fmt2(T.s / n), '', ''].map(v => cell(v, Object.assign({ align: 'right' }, totOpt)))]);
+      const s8 = slide('ตารางรายวัน');
+      s8.addTable([hdr(['วันที่', 'คนเข้า', 'บิล', 'ยอดขาย (บาท)', 'Conv.', 'บาท/บิล']), ...dr], Object.assign(tblOpt([3, 1.6, 1.4, 2.6, 1.4, 1.6]), { rowH: 0.27, fontSize: 9 }));
+    }
+    // 9 hourly table
+    const hrows = m.hourRows.map(x => [cell(hl[x.h - 9]), ...[fmt(x.traffic), fmt(x.bills), fmt2(x.sales), pct(div(x.bills, T.b))].map(v => cell(v, { align: 'right' }))]);
+    hrows.push([cell('รวม', totOpt), ...[fmt(m.hourRows.reduce((s, x) => s + x.traffic, 0)), fmt(T.b), fmt2(m.hourRows.reduce((s, x) => s + x.sales, 0)), T.b ? '100.00%' : '0.00%'].map(v => cell(v, Object.assign({ align: 'right' }, totOpt)))]);
+    const s9 = slide('ตารางรายชั่วโมง');
+    s9.addTable([hdr(['ช่วงเวลา', 'คนเข้า (ประมาณการ)', 'บิล', 'ยอดขาย (บาท)', 'สัดส่วนบิล']), ...hrows], Object.assign(tblOpt([2.2, 2.6, 1.6, 2.8, 1.8]), { rowH: 0.3 }));
+    s9.addText('* คนเข้ารายชั่วโมงเป็นค่าประมาณจากสัดส่วนมาตรฐาน', { x: 0.5, y: 6.7, w: 10, h: 0.3, fontFace: F, fontSize: 10, italic: true, color: GREY });
+
+    await P.writeFile({ fileName: `Studio7 Report ${exportStamp()}.pptx` });
+    exportBusy(false, 'ส่งออกสไลด์แล้ว');
+  } catch (e) { console.error(e); exportBusy(false, ''); alert('ส่งออกสไลด์ไม่สำเร็จ: ' + (e.message || e)); }
+}
 </script>
 </body>
 </html>
