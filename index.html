@@ -885,10 +885,10 @@ function aggregateData(branchIds, days, dayType, selectedGrpIndices) {
 
   RAW.sales.forEach(([b, d, h, gIdx, sVal, qVal]) => {
     if (bSet.has(b) && dSet.has(d)) {
-      totalAllSales += sVal;
+      if (gIdx !== RAW.groups.indexOf('Ufund')) totalAllSales += sVal;
       byHour[h].allSales += sVal;
       byDay[d].allSales += sVal;
-      if (selectedGrpIndices.has(gIdx)) {
+      if (inSel(selectedGrpIndices, gIdx)) {
         selSales += sVal;
         selQty += qVal;
         byHour[h].selSales += sVal;
@@ -966,7 +966,7 @@ function buildComboDatasetForBranches(branchIds, selectedGrpIndices) {
   });
 
   RAW.sales.forEach(([b, d, h, gIdx, sVal, qVal]) => {
-    if (bSet.has(b) && selectedGrpIndices.has(gIdx)) {
+    if (bSet.has(b) && inSel(selectedGrpIndices, gIdx)) {
       const dow = getDow(d);
       if (d >= 8 && d <= 14) {
         wCurrMap[dow].u += qVal;
@@ -1644,7 +1644,7 @@ function countBillsFiltered(branchIds, daysSet, dayType, selectedGrpIndices) {
     if (bSet.has(b) && daysSet.has(d) && isDayMatch(d, dayType)) {
       const key = `${b}_${d}_${h}`;
       totalSalesByKey.set(key, (totalSalesByKey.get(key) || 0) + (qVal > 0 ? qVal : 1));
-      if (selectedGrpIndices.has(gIdx)) {
+      if (inSel(selectedGrpIndices, gIdx)) {
         groupSalesByKey.set(key, (groupSalesByKey.get(key) || 0) + (qVal > 0 ? qVal : 1));
       }
     }
@@ -1674,7 +1674,7 @@ function sumSalesMetricFiltered(branchIds, daysSet, dayType, selectedGrpIndices)
   let unit = 0;
   for (let i = 0; i < RAW.sales.length; i++) {
     const [b, d, h, gIdx, sVal, qVal] = RAW.sales[i];
-    if (bSet.has(b) && daysSet.has(d) && isDayMatch(d, dayType) && selectedGrpIndices.has(gIdx)) {
+    if (bSet.has(b) && daysSet.has(d) && isDayMatch(d, dayType) && inSel(selectedGrpIndices, gIdx)) {
       sales += sVal;
       unit += qVal;
     }
@@ -2134,7 +2134,7 @@ function renderHeatmap(targetBranchIds, selectedGrpIndices, selectionTitle) {
   });
 
   RAW.sales.forEach(([b, d, h, gIdx, sVal, qVal]) => {
-    if (bSet.has(b) && h >= 9 && h <= 22 && selectedGrpIndices.has(gIdx)) {
+    if (bSet.has(b) && h >= 9 && h <= 22 && inSel(selectedGrpIndices, gIdx)) {
       grid[getDow(d)][h].sales += sVal;
     }
   });
@@ -2732,13 +2732,54 @@ function classify(rows) {
   });
   return [name, [...map.values()]];
 }
+// ===== ไฟล์ยอดขายจากระบบ (แถวละรายการสินค้า) =====
+const BTB_APPLE = [5,49,50,51,52,57,73,162];
+const BTB = [4,8,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,30,32,33,34,40,44,46,47,58,60,61,64,67,74,75,76,77,78,79,80,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,109,123,131,132,134,135,136,137,145,146,161,163];
+const CAT = { 53:'Mac', 54:'iPad', 48:'iPhone', 72:'Apple Watch', 84:'SIM', 166:'ถุง ใส่สินค้า' };
+BTB_APPLE.forEach(i => CAT[i] = 'BTB(Apple)');
+BTB.forEach(i => CAT[i] = 'BTB');
+const isSalesExport = rows => rows.length && ['Doc Ref','Doc Date','Category (ID)','Branch (ID)','Number'].every(c => c in rows[0]);
+function fromSales(rows) {
+  const sales = new Map(), docs = new Map();
+  rows.forEach(r => {
+    const branch = num(r['Branch (ID)']), v = r['Doc Date'];
+    let date, hour;
+    const m = String(v).match(/(\d{1,2}\/\d{1,2}\/\d{4})\s+(\d{1,2}):/);
+    if (m) { date = isoDate(m[1]); hour = +m[2]; }
+    else if (typeof v === 'number') { date = isoDate(v); hour = Math.floor((v % 1) * 24 + 1e-6); }
+    if (!branch || !date) return;
+    hour = Math.min(22, Math.max(9, hour)); // นอกเวลา 09–22 น. รวมเข้าชั่วโมงขอบ
+    docs.set(branch + '|' + r['Doc Ref'], { BranchID: branch, Date: date, Hour: hour });
+    const cat = num(r['Category (ID)']);
+    const group = String(r['Sub Category']).trim().toUpperCase() === 'AIRPODS & AIRPODS PRO' ? 'AirPods' : CAT[cat];
+    if (!group) return;
+    // Unit นับเฉพาะ Inventory Item ยกเว้น SIM (Promo Operator เป็น Non Inventory)
+    const qty = r['Product Type'] === 'Inventory Item' || group === 'SIM' ? num(r['Number']) : 0;
+    const groups = String(r['Customer (Code)']).trim() === 'UFUND PERSONAL' ? [group, 'Ufund'] : [group];
+    groups.forEach(g => {
+      const k = [branch, date, hour, g].join('|');
+      const o = sales.get(k) || { BranchID: branch, Date: date, Hour: hour, Group: g, Sales: 0, Qty: 0 };
+      o.Sales += num(r['ราคาขายนำมาคิดกำไร']); o.Qty += qty;
+      sales.set(k, o);
+    });
+  });
+  const bills = new Map();
+  docs.forEach(d => {
+    const k = [d.BranchID, d.Date, d.Hour].join('|');
+    const o = bills.get(k) || { ...d, Bills: 0 };
+    o.Bills++; bills.set(k, o);
+  });
+  return [['Sales', [...sales.values()]], ['Bills', [...bills.values()]]];
+}
+// Ufund เป็นยอดซ้อนกับกลุ่มสินค้า จึงนับเมื่อเลือก Ufund เพียงกลุ่มเดียว
+const inSel = (set, g) => set.has(g) && (g !== RAW.groups.indexOf('Ufund') || set.size === 1);
 async function uploadFiles(input) {
   const files = [...input.files], done = [], failed = [];
   input.value = '';
   for (const file of files) {
     say(`กำลังอัพโหลด ${file.name} (${done.length + failed.length + 1}/${files.length})…`);
     try {
-      const tables = (await parseFile(file)).map(classify).filter(Boolean);
+      const tables = (await parseFile(file)).flatMap(rows => isSalesExport(rows) ? fromSales(rows) : [classify(rows)]).filter(Boolean);
       if (!tables.length) throw new Error('หัวคอลัมน์ไม่ตรงแม่แบบ');
       for (const [table, rows] of tables) await api({ table, rows });
       done.push(file.name);
