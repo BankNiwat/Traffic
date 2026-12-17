@@ -2675,10 +2675,11 @@ function setupCloud() {
 async function api(body) {
   const url = apiUrl();
   if (!url) throw new Error('ยังไม่ได้ตั้งค่าการเชื่อมต่อ');
-  const res = await fetch(body ? url : url + '?key=' + encodeURIComponent(store('s7_key')),
+  const res = await fetch(url + '?key=' + encodeURIComponent(store('s7_key').trim()),
     body ? { method: 'POST', body: JSON.stringify({ key: store('s7_key'), ...body }) } : undefined);
   const json = await res.json();
   if (json.error) throw new Error(json.error);
+  if (body && !json.ok) throw new Error('สคริปต์ไม่ได้รับคำสั่งบันทึก');
   return json;
 }
 async function loadCloud() {
